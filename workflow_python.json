@@ -1,0 +1,176 @@
+{
+  "name": "Fetch Contests to WhatsApp (Python)",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 60
+            }
+          ]
+        }
+      },
+      "id": "1",
+      "name": "Schedule Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [100, 300]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "https://codeforces.com/api/contest.list",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "gym",
+              "value": "false"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "141de8b2-b7f3-4fb0-a734-9de54848d7c4",
+      "name": "Fetch Codeforces",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [300, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://leetcode.com/graphql",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "Referer",
+              "value": "https://leetcode.com/"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "{\n  \"query\": \"{ topTwoContests { title titleSlug startTime duration } }\"\n}",
+        "options": {}
+      },
+      "id": "2",
+      "name": "Fetch LeetCode",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [500, 300]
+    },
+    {
+      "parameters": {
+        "language": "python",
+        "pythonCode": "import json\nimport time\nfrom datetime import datetime, timezone, timedelta\n\nIST = timezone(timedelta(hours=5, minutes=30))\n\n# Read static data for anti-spam\nstatic_data = _staticData\n\n# Get data from previous nodes\ncf_data = _input.first().json.get(\"result\", []) if _input.first() else []\n# Note: In n8n Python, we access the previous node's data via _input\n# But since Fetch LeetCode feeds into Format Message, _input has LC data\n# We need to access CF data differently. In n8n Python Code node,\n# we can't easily access arbitrary nodes. So we'll fetch directly.\n\nimport urllib.request\n\ndef fetch_cf():\n    try:\n        req = urllib.request.Request(\"https://codeforces.com/api/contest.list?gym=false\")\n        with urllib.request.urlopen(req, timeout=15) as res:\n            return json.loads(res.read().decode()).get(\"result\", [])\n    except:\n        return []\n\ndef fetch_lc():\n    try:\n        body = json.dumps({\"query\": \"{ topTwoContests { title startTime duration } }\"}).encode()\n        req = urllib.request.Request(\n            \"https://leetcode.com/graphql\",\n            data=body,\n            headers={\"Content-Type\": \"application/json\", \"Referer\": \"https://leetcode.com/\"}\n        )\n        with urllib.request.urlopen(req, timeout=15) as res:\n            return json.loads(res.read().decode()).get(\"data\", {}).get(\"topTwoContests\", [])\n    except:\n        return []\n\ncf_data = fetch_cf()\nlc_data = fetch_lc()\n\nnow = int(time.time())\nd_ist = datetime.now(IST)\ncurrent_day = d_ist.weekday()  # 0=Monday, 6=Sunday\ncurrent_hour = d_ist.hour\ntoday_str = d_ist.strftime(\"%Y-%m-%d\")\n\n\ndef get_time_remaining(start_time: int) -> str:\n    diff = start_time - now\n    if diff <= 0:\n        return \"ongoing\"\n    days = diff // 86400\n    hours = (diff % 86400) // 3600\n    if days == 0 and hours == 0:\n        return \"in less than an hour\"\n    if days == 0:\n        return f\"in {hours} hour{'s' if hours > 1 else ''}\"\n    if hours == 0:\n        return f\"in {days} day{'s' if days > 1 else ''}\"\n    return f\"in {days} day{'s' if days > 1 else ''} and {hours} hour{'s' if hours > 1 else ''}\"\n\n\ndef get_duration(seconds: int) -> str:\n    days = seconds // 86400\n    hours = (seconds % 86400) // 3600\n    minutes = (seconds % 3600) // 60\n    if days > 0:\n        if hours > 0:\n            return f\"{days}d {hours}h\"\n        return f\"{days} day{'s' if days > 1 else ''}\"\n    if minutes == 0:\n        return f\"{hours} hour{'s' if hours > 1 else ''}\"\n    return f\"{hours}h {minutes}m\"\n\n\ndef get_ist_date_str(epoch_seconds: int) -> str:\n    dt = datetime.fromtimestamp(epoch_seconds, tz=IST)\n    return dt.strftime(\"%Y-%m-%d\")\n\n\n# For 1-hour siren: only strictly upcoming contests\ncf_upcoming = sorted(\n    [c for c in cf_data if c.get(\"phase\") == \"BEFORE\" and c.get(\"startTimeSeconds\", 0) > now],\n    key=lambda c: c[\"startTimeSeconds\"]\n)\nlc_upcoming = sorted(\n    [c for c in lc_data if c.get(\"startTime\", 0) > now],\n    key=lambda c: c[\"startTime\"]\n)\n\n# For today alerts: include contests that started within the last 2 hours\nTWO_HOURS = 2 * 3600\ncf_today = sorted(\n    [c for c in cf_data if (c.get(\"startTimeSeconds\", 0) - now) > -TWO_HOURS],\n    key=lambda c: c.get(\"startTimeSeconds\", 0)\n)\nlc_today = sorted(\n    [c for c in lc_data if (c.get(\"startTime\", 0) - now) > -TWO_HOURS],\n    key=lambda c: c.get(\"startTime\", 0)\n)\n\nnext_cf = cf_upcoming[0] if cf_upcoming else None\nnext_lc = lc_upcoming[0] if lc_upcoming else None\n\none_hour_alerts = []\ntoday_alerts = []\n\n# 1-hour siren: strictly future contests only\nfor cf in cf_upcoming:\n    diff = cf[\"startTimeSeconds\"] - now\n    dur = get_duration(cf[\"durationSeconds\"])\n    if 0 < diff <= 75 * 60:\n        one_hour_alerts.append(f\"*Codeforces:* {cf['name']} (Duration: {dur})\")\n\nfor lc in lc_upcoming:\n    diff = lc[\"startTime\"] - now\n    dur = get_duration(lc[\"duration\"])\n    if 0 < diff <= 75 * 60:\n        one_hour_alerts.append(f\"*LeetCode:* {lc['title']} (Duration: {dur})\")\n\n# Today alerts: include contests starting today OR started within last 2 hours\nfor cf in cf_today:\n    dur = get_duration(cf.get(\"durationSeconds\", 0))\n    if get_ist_date_str(cf.get(\"startTimeSeconds\", 0)) == today_str and current_hour >= 8:\n        today_alerts.append(\n            f\"\\U0001f539 *Platform:* Codeforces\\n\"\n            f\"\\U0001f3c6 *Contest:* {cf['name']}\\n\"\n            f\"\\u23f1\\ufe0f *Starts:* {get_time_remaining(cf['startTimeSeconds'])}\\n\"\n            f\"\\u23f3 *Duration:* {dur}\"\n        )\n\nfor lc in lc_today:\n    dur = get_duration(lc.get(\"duration\", 0))\n    if get_ist_date_str(lc.get(\"startTime\", 0)) == today_str and current_hour >= 8:\n        today_alerts.append(\n            f\"\\U0001f539 *Platform:* LeetCode\\n\"\n            f\"\\U0001f3c6 *Contest:* {lc['title']}\\n\"\n            f\"\\u23f1\\ufe0f *Starts:* {get_time_remaining(lc['startTime'])}\\n\"\n            f\"\\u23f3 *Duration:* {dur}\"\n        )\n\nmessage = \"\"\nsend = False\n\none_hour_key = \",\".join(one_hour_alerts)\nis_new_one_hour = len(one_hour_alerts) > 0 and static_data.get(\"lastOneHourAlert\") != one_hour_key\n\nif is_new_one_hour:\n    message = \"\\U0001f525 *CONTEST STARTING IN 1 HOUR!* \\U0001f525\\n\\n\" + \"\\n\".join(one_hour_alerts)\n    static_data[\"lastOneHourAlert\"] = one_hour_key\n    send = True\nelif len(today_alerts) > 0 and static_data.get(\"lastContestDay\") != today_str:\n    message = \"\\U0001f305 *Contests Happening Today!* Good luck:\\n\\n\" + \"\\n\\n\".join(today_alerts)\n    static_data[\"lastContestDay\"] = today_str\n    send = True\nelif current_day in (0, 3) and current_hour >= 18 and static_data.get(\"lastWeeklyDay\") != today_str:\n    # Monday=0, Thursday=3\n    message = \"*\\U0001f4c5 Weekly Contest Overview*\\n\\n\"\n    if next_cf:\n        message += (\n            f\"\\U0001f539 *Platform:* Codeforces\\n\"\n            f\"\\U0001f3c6 *Contest:* {next_cf['name']}\\n\"\n            f\"\\u23f1\\ufe0f *Starts:* {get_time_remaining(next_cf['startTimeSeconds'])}\\n\"\n            f\"\\u23f3 *Duration:* {get_duration(next_cf['durationSeconds'])}\\n\\n\"\n        )\n    if next_lc:\n        message += (\n            f\"\\U0001f539 *Platform:* LeetCode\\n\"\n            f\"\\U0001f3c6 *Contest:* {next_lc['title']}\\n\"\n            f\"\\u23f1\\ufe0f *Starts:* {get_time_remaining(next_lc['startTime'])}\\n\"\n            f\"\\u23f3 *Duration:* {get_duration(next_lc['duration'])}\\n\\n\"\n        )\n    static_data[\"lastWeeklyDay\"] = today_str\n    send = True\n\nif not send:\n    return []\n\nreturn [{\"json\": {\"message\": message}}]\n"
+      },
+      "id": "3",
+      "name": "Format Message",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [700, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://evolution-api:8080/message/sendText/myinstance",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "<YOUR_EVOLUTION_API_KEY>"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"number\": \"<YOUR_GROUP_ID>@g.us\",\n  \"options\": {\n    \"delay\": 1200,\n    \"presence\": \"composing\"\n  },\n  \"text\": $json.message\n}",
+        "options": {}
+      },
+      "id": "4",
+      "name": "Send WhatsApp",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [900, 300]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "contest-check",
+        "options": {}
+      },
+      "id": "69e848ec-ba25-430d-9fcd-c7ad76d67dde",
+      "name": "Wake Listener Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1.1,
+      "position": [100, 500],
+      "webhookId": "5c661b8b-dc4d-4e3b-a397-759843b5f80f"
+    }
+  ],
+  "connections": {
+    "Schedule Trigger": {
+      "main": [
+        [
+          {
+            "node": "Fetch Codeforces",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Codeforces": {
+      "main": [
+        [
+          {
+            "node": "Fetch LeetCode",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch LeetCode": {
+      "main": [
+        [
+          {
+            "node": "Format Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Message": {
+      "main": [
+        [
+          {
+            "node": "Send WhatsApp",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wake Listener Webhook": {
+      "main": [
+        [
+          {
+            "node": "Fetch Codeforces",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  }
+}
