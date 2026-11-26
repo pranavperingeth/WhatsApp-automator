@@ -2,6 +2,8 @@
 # Waits for Docker Desktop to be fully ready, then starts all containers.
 # Place this in the WhatsApp-automator folder.
 
+Set-Location $PSScriptRoot
+
 Write-Host "Waiting for Docker Desktop to start..."
 
 $timeout = 120  # seconds

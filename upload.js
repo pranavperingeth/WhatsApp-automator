@@ -1,9 +1,8 @@
-const fs = require('fs');
 const https = require('https');
 
 const API_URL = 'https://wiki.fosscell.org/api.php';
-const USERNAME = 'Pranavperingeth@antigravity';
-const PASSWORD = 'ab7oujmjgmt4d2bc4ne9k5p7ivtphtc8';
+const USERNAME = process.env.WIKI_USER || (() => { console.error('❌ WIKI_USER env var not set. Set it before running.'); process.exit(1); })();
+const PASSWORD = process.env.WIKI_PASS || (() => { console.error('❌ WIKI_PASS env var not set. Set it before running.'); process.exit(1); })();
 const TITLE = 'WhatsApp_Contest_Automator';
 
 const markdown = `# WhatsApp Contest Automator
@@ -78,7 +77,7 @@ docker compose up -d
 *   **Cloud Hosting:** Migrate the Docker-compose stack from a local machine to an Oracle Cloud Always Free VM for 24/7 uptime.
 *   **Interactive Commands:** Upgrade the WhatsApp integration to listen for commands (e.g., \`@bot next contest\`) so users can query the schedule on demand.`;
 
-let cookieJar = [];
+let cookieJar = new Map();
 
 async function fetchApi(params, isPost = false) {
     const url = new URL(API_URL);
@@ -91,7 +90,7 @@ async function fetchApi(params, isPost = false) {
         method: isPost ? 'POST' : 'GET',
         headers: {
             'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-            'Cookie': cookieJar.join('; '),
+            'Cookie': Array.from(cookieJar.entries()).map(([k,v]) => k+'='+v).join('; '),
             'Accept': 'application/json'
         }
     };
@@ -109,7 +108,9 @@ async function fetchApi(params, isPost = false) {
         const req = https.request(url, options, (res) => {
             if (res.headers['set-cookie']) {
                 res.headers['set-cookie'].forEach(c => {
-                    cookieJar.push(c.split(';')[0]);
+                    const pair = c.split(';')[0];
+                    const eqIdx = pair.indexOf('=');
+                    if (eqIdx > 0) cookieJar.set(pair.slice(0, eqIdx).trim(), pair.slice(eqIdx + 1));
                 });
             }
 
@@ -150,7 +151,7 @@ async function run() {
             lgpassword: PASSWORD,
             lgtoken: loginToken
         }, true);
-        if (res.login && res.login.result !== 'Success') {
+        if (!res.login || res.login.result !== 'Success') {
             throw new Error("Login failed: " + JSON.stringify(res));
         }
         console.log("Login successful.");

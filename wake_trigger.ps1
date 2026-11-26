@@ -1,10 +1,10 @@
-# wake_trigger.ps1
+﻿# wake_trigger.ps1
 # Called by Task Scheduler on every wake event.
-# Rate-limited to once per 30 minutes to prevent multiple Windows wake
+# Rate-limited to once per 10 minutes to prevent multiple Windows wake
 # events (network reconnect, display on, USB, etc.) from spamming the webhook.
 
 $lockFile = "$env:TEMP\n8n_wake_lock.txt"
-$cooldownMinutes = 30
+$cooldownMinutes = 10
 
 # Check if we ran recently
 if (Test-Path $lockFile) {
@@ -15,13 +15,16 @@ if (Test-Path $lockFile) {
     }
 }
 
-# Write the lock timestamp BEFORE calling the webhook
-(Get-Date).ToString("o") | Set-Content $lockFile
-
-# Hit the n8n webhook
+# Write the lock timestamp BEFORE calling the webhook — REMOVED
+# Instead, hit the webhook first, write lock only on success
+$success = $false
 try {
     Invoke-RestMethod -Uri 'http://localhost:5678/webhook/contest-check' -Method Post -TimeoutSec 10
+    $success = $true
 } catch {
-    # Webhook failed (Docker not running etc.) — remove the lock so next wake can retry
-    Remove-Item $lockFile -ErrorAction SilentlyContinue
+    # Webhook failed (Docker not running etc.) — no lock written, next wake can retry
+}
+
+if ($success) {
+    (Get-Date).ToString("o") | Set-Content $lockFile
 }

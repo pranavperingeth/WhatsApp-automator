@@ -1,0 +1,4 @@
+# Ensure scripts always use LF line endings in the repo
+*.sh text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf

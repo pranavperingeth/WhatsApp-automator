@@ -1,5 +1,5 @@
 {
-  "name": "Fetch Contests to WhatsApp (Python)",
+  "name": "Fetch Contests to WhatsApp (Python - DEPRECATED - use workflow.json instead)",
   "nodes": [
     {
       "parameters": {
