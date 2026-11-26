@@ -16,10 +16,7 @@
       "name": "Schedule Trigger",
       "type": "n8n-nodes-base.scheduleTrigger",
       "typeVersion": 1.2,
-      "position": [
-        100,
-        300
-      ]
+      "position": [100, 300]
     },
     {
       "parameters": {
@@ -28,22 +25,21 @@
         "sendQuery": true,
         "queryParameters": {
           "parameters": [
-            {
-              "name": "gym",
-              "value": "false"
-            }
+            { "name": "gym", "value": "false" }
           ]
         },
-        "options": {}
+        "options": {
+          "retryOnFail": true,
+          "maxTries": 3,
+          "waitBetweenTries": 5000
+        }
       },
+      "onError": "continueRegularOutput",
       "id": "141de8b2-b7f3-4fb0-a734-9de54848d7c4",
       "name": "Fetch Codeforces",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.1,
-      "position": [
-        300,
-        300
-      ]
+      "position": [300, 300]
     },
     {
       "parameters": {
@@ -52,42 +48,36 @@
         "sendHeaders": true,
         "headerParameters": {
           "parameters": [
-            {
-              "name": "Content-Type",
-              "value": "application/json"
-            },
-            {
-              "name": "Referer",
-              "value": "https://leetcode.com/"
-            }
+            { "name": "Content-Type", "value": "application/json" },
+            { "name": "Referer", "value": "https://leetcode.com/" },
+            { "name": "User-Agent", "value": "Mozilla/5.0 (compatible; WhatsApp-automator/1.0)" }
           ]
         },
         "sendBody": true,
         "specifyBody": "json",
         "jsonBody": "{\n  \"query\": \"{ topTwoContests { title titleSlug startTime duration } }\"\n}",
-        "options": {}
+        "options": {
+          "retryOnFail": true,
+          "maxTries": 3,
+          "waitBetweenTries": 5000
+        }
       },
+      "onError": "continueRegularOutput",
       "id": "2",
       "name": "Fetch LeetCode",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.1,
-      "position": [
-        500,
-        300
-      ]
+      "position": [500, 300]
     },
     {
       "parameters": {
-        "jsCode": "const staticData = $getWorkflowStaticData(\"global\");\n\nconst cfData = $(\"Fetch Codeforces\").first()?.json?.result || [];\nconst lcData = $(\"Fetch LeetCode\").first()?.json?.data?.topTwoContests || [];\n\nconst now = Math.floor(Date.now() / 1000);\n\n// Use IST explicitly instead of server-local time\nconst d = new Date();\nconst istString = d.toLocaleString(\"en-US\", { timeZone: \"Asia/Kolkata\" });\nconst dIST = new Date(istString);\nconst currentDay = dIST.getDay();\nconst currentHour = dIST.getHours();\n\n// Build todayStr from IST date, not UTC\nconst istYear = dIST.getFullYear();\nconst istMonth = String(dIST.getMonth() + 1).padStart(2, \"0\");\nconst istDate = String(dIST.getDate()).padStart(2, \"0\");\nconst todayStr = `${istYear}-${istMonth}-${istDate}`;\n\nlet message = \"\";\nlet send = false;\n\n// Format helper for time remaining\nfunction getTimeRemaining(startTime) {\n  const diff = startTime - now;\n  if (diff <= 0) return \"ongoing\";\n  const days = Math.floor(diff / (24 * 60 * 60));\n  const hours = Math.floor((diff % (24 * 60 * 60)) / (60 * 60));\n  if (days === 0 && hours === 0) return \"in less than an hour\";\n  if (days === 0) return `in ${hours} hour${hours > 1 ? \"s\" : \"\"}`;\n  if (hours === 0) return `in ${days} day${days > 1 ? \"s\" : \"\"}`;\n  return `in ${days} day${days > 1 ? \"s\" : \"\"} and ${hours} hour${hours > 1 ? \"s\" : \"\"}`;\n}\n\n// Format helper for duration (handles days for marathon contests)\nfunction getDuration(seconds) {\n  const days = Math.floor(seconds / 86400);\n  const h = Math.floor((seconds % 86400) / 3600);\n  const m = Math.floor((seconds % 3600) / 60);\n  if (days > 0) {\n    if (h > 0) return `${days}d ${h}h`;\n    return `${days} day${days > 1 ? \"s\" : \"\"}`;\n  }\n  if (m === 0) return `${h} hour${h > 1 ? \"s\" : \"\"}`;\n  return `${h}h ${m}m`;\n}\n\n// Helper to get IST date string from epoch seconds\nfunction getIstDateStr(epochSeconds) {\n  const dt = new Date(epochSeconds * 1000);\n  const ist = dt.toLocaleString(\"en-US\", { timeZone: \"Asia/Kolkata\" });\n  const dIST = new Date(ist);\n  return `${dIST.getFullYear()}-${String(dIST.getMonth() + 1).padStart(2, \"0\")}-${String(dIST.getDate()).padStart(2, \"0\")}`;\n}\n\n// For 1-hour siren: only strictly upcoming contests\nconst cfUpcoming = cfData\n  .filter(c => c.phase === \"BEFORE\" && c.startTimeSeconds > now)\n  .sort((a, b) => a.startTimeSeconds - b.startTimeSeconds);\n\nconst lcUpcoming = lcData\n  .filter(c => c.startTime > now)\n  .sort((a, b) => a.startTime - b.startTime);\n\n// For today alerts: include contests that started within the last 2 hours\n// Fix: laptop may wake AFTER contest start time, so diff can be slightly negative\nconst TWO_HOURS = 2 * 60 * 60;\nconst cfToday = cfData\n  .filter(c => (c.startTimeSeconds - now) > -TWO_HOURS)\n  .sort((a, b) => a.startTimeSeconds - b.startTimeSeconds);\n\nconst lcToday = lcData\n  .filter(c => (c.startTime - now) > -TWO_HOURS)\n  .sort((a, b) => a.startTime - b.startTime);\n\nconst nextCf = cfUpcoming.length > 0 ? cfUpcoming[0] : null;\nconst nextLc = lcUpcoming.length > 0 ? lcUpcoming[0] : null;\n\nlet oneHourAlerts = [];\nlet todayAlerts = [];\n\n// 1-hour siren: strictly future contests only\nfor (const cf of cfUpcoming) {\n  const diff = cf.startTimeSeconds - now;\n  const dur = getDuration(cf.durationSeconds);\n  if (diff > 0 && diff <= 75 * 60) {\n    oneHourAlerts.push(`*Codeforces:* ${cf.name} (Duration: ${dur})`);\n  }\n}\nfor (const lc of lcUpcoming) {\n  const diff = lc.startTime - now;\n  const dur = getDuration(lc.duration);\n  if (diff > 0 && diff <= 75 * 60) {\n    oneHourAlerts.push(`*LeetCode:* ${lc.title} (Duration: ${dur})`);\n  }\n}\n\n// Today alerts: include contests starting today OR started within last 2 hours\nfor (const cf of cfToday) {\n  const dur = getDuration(cf.durationSeconds);\n  if (getIstDateStr(cf.startTimeSeconds) === todayStr && currentHour >= 8) {\n    todayAlerts.push(`🔹 *Platform:* Codeforces\\n🏆 *Contest:* ${cf.name}\\n⏱️ *Starts:* ${getTimeRemaining(cf.startTimeSeconds)}\\n⏳ *Duration:* ${dur}`);\n  }\n}\nfor (const lc of lcToday) {\n  const dur = getDuration(lc.duration);\n  if (getIstDateStr(lc.startTime) === todayStr && currentHour >= 8) {\n    todayAlerts.push(`🔹 *Platform:* LeetCode\\n🏆 *Contest:* ${lc.title}\\n⏱️ *Starts:* ${getTimeRemaining(lc.startTime)}\\n⏳ *Duration:* ${dur}`);\n  }\n}\n\nconst oneHourKey = oneHourAlerts.join(\",\");\nconst isNewOneHour = oneHourAlerts.length > 0 && staticData.lastOneHourAlert !== oneHourKey;\n\nif (isNewOneHour) {\n  message = \"🔥 *CONTEST STARTING IN 1 HOUR!* 🔥\\n\\n\" + oneHourAlerts.join(\"\\n\");\n  if ($execution.mode !== \"manual\") { staticData.lastOneHourAlert = oneHourKey; }\n  send = true;\n}\nelse if (todayAlerts.length > 0 && staticData.lastContestDay !== todayStr) {\n  message = \"🌅 *Contests Happening Today!* Good luck:\\n\\n\" + todayAlerts.join(\"\\n\\n\");\n  if ($execution.mode !== \"manual\") { staticData.lastContestDay = todayStr; }\n  send = true;\n}\nelse if ((currentDay === 1 || currentDay === 4) && currentHour >= 18 && staticData.lastWeeklyDay !== todayStr) {\n  message = \"*📅 Weekly Contest Overview*\\n\\n\";\n  if (nextCf) message += `🔹 *Platform:* Codeforces\\n🏆 *Contest:* ${nextCf.name}\\n⏱️ *Starts:* ${getTimeRemaining(nextCf.startTimeSeconds)}\\n⏳ *Duration:* ${getDuration(nextCf.durationSeconds)}\\n\\n`;\n  if (nextLc) message += `🔹 *Platform:* LeetCode\\n🏆 *Contest:* ${nextLc.title}\\n⏱️ *Starts:* ${getTimeRemaining(nextLc.startTime)}\\n⏳ *Duration:* ${getDuration(nextLc.duration)}\\n\\n`;\n  if ($execution.mode !== \"manual\") { staticData.lastWeeklyDay = todayStr; }\n  send = true;\n}\n\nif (!send) {\n  return []; // Stop workflow silently\n}\n\nreturn [{ json: { message } }];\n"
+        "jsCode": "// ISSUE-6 debounce: skip if another run started within 60s\nconst sd = $getWorkflowStaticData('global');\nconst nowEpoch = Math.floor(Date.now() / 1000);\nif (sd.lastRunStartedAt && (nowEpoch - sd.lastRunStartedAt) < 60) {\n  // Another run is in progress (best-effort race guard)\n  return [];\n}\nif ($execution.mode !== 'manual') {\n  sd.lastRunStartedAt = nowEpoch;\n}\n\n// Read fetch results — may be error items if continueRegularOutput fired\nconst cfRaw = $('Fetch Codeforces').first()?.json;\nconst lcRaw = $('Fetch LeetCode').first()?.json;\n\n// ISSUE-2: validate data sources before using them\nconst cfOk = !cfRaw?.error && cfRaw?.status === 'OK' && Array.isArray(cfRaw?.result);\nconst lcOk = !lcRaw?.error && !lcRaw?.errors && Array.isArray(lcRaw?.data?.topTwoContests);\n\nconst cfData = cfOk ? cfRaw.result : [];\nconst lcData = lcOk ? lcRaw.data.topTwoContests : [];\n\n// IST time helpers using Intl (more robust than toLocaleString+new Date)\nfunction getIstParts() {\n  const fmt = Intl.DateTimeFormat('en-CA', {\n    timeZone: 'Asia/Kolkata',\n    year: 'numeric', month: '2-digit', day: '2-digit',\n    hour: '2-digit', minute: '2-digit', weekday: 'short',\n    hour12: false\n  });\n  const parts = fmt.formatToParts(new Date());\n  const get = t => parts.find(p => p.type === t)?.value ?? '';\n  const dayNames = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];\n  return {\n    todayStr: `${get('year')}-${get('month')}-${get('day')}`,\n    currentHour: parseInt(get('hour'), 10),\n    currentDay: dayNames.indexOf(get('weekday'))\n  };\n}\n\nfunction getIstDateStr(epochSeconds) {\n  return Intl.DateTimeFormat('en-CA', {\n    timeZone: 'Asia/Kolkata',\n    year: 'numeric', month: '2-digit', day: '2-digit'\n  }).format(new Date(epochSeconds * 1000));\n}\n\nfunction getIstTimeStr(epochSeconds) {\n  return Intl.DateTimeFormat('en-IN', {\n    timeZone: 'Asia/Kolkata',\n    hour: 'numeric', minute: '2-digit',\n    hour12: true\n  }).format(new Date(epochSeconds * 1000)) + ' IST';\n}\n\nconst { todayStr, currentHour, currentDay } = getIstParts();\nconst now = Math.floor(Date.now() / 1000);\n\n// ISSUE-4: getTimeRemaining with minute granularity\nfunction getTimeRemaining(startTime) {\n  const diff = startTime - now;\n  if (diff <= 0) return 'ongoing';\n  const days = Math.floor(diff / 86400);\n  const hours = Math.floor((diff % 86400) / 3600);\n  const mins = Math.floor((diff % 3600) / 60);\n  if (days > 0) {\n    return hours > 0 ? `in ${days}d ${hours}h` : `in ${days} day${days > 1 ? 's' : ''}`;\n  }\n  if (hours === 0) return `in ${mins} minute${mins !== 1 ? 's' : ''}`;\n  if (mins === 0) return `in ${hours} hour${hours > 1 ? 's' : ''}`;\n  return `in ${hours}h ${mins}m`;\n}\n\nfunction getDuration(seconds) {\n  const days = Math.floor(seconds / 86400);\n  const h = Math.floor((seconds % 86400) / 3600);\n  const m = Math.floor((seconds % 3600) / 60);\n  if (days > 0) return h > 0 ? `${days}d ${h}h` : `${days} day${days > 1 ? 's' : ''}`;\n  if (m === 0) return `${h} hour${h > 1 ? 's' : ''}`;\n  return `${h}h ${m}m`;\n}\n\nconst TWO_HOURS = 7200;\n\n// ISSUE-3 & 4b: stable contest IDs, filter FINISHED phases\n// CF: use c.id; LC: use titleSlug || `${title}|${startTime}`\nconst cfUpcoming = cfData\n  .filter(c => c.phase === 'BEFORE' && c.startTimeSeconds > now && c.startTimeSeconds > 1e9)\n  .sort((a, b) => a.startTimeSeconds - b.startTimeSeconds);\n\nconst lcUpcoming = lcData\n  .filter(c => c.startTime > now && c.startTime > 1e9)\n  .sort((a, b) => a.startTime - b.startTime);\n\n// ISSUE-4b: only BEFORE or CODING for today (exclude FINISHED etc.)\nconst cfToday = cfData\n  .filter(c => ['BEFORE','CODING'].includes(c.phase) &&\n               (c.startTimeSeconds - now) > -TWO_HOURS &&\n               getIstDateStr(c.startTimeSeconds) === todayStr &&\n               currentHour >= 8)\n  .sort((a, b) => a.startTimeSeconds - b.startTimeSeconds);\n\nconst lcToday = lcData\n  .filter(c => c.startTime > 1e9 &&\n               (c.startTime - now) > -TWO_HOURS &&\n               getIstDateStr(c.startTime) === todayStr &&\n               currentHour >= 8)\n  .sort((a, b) => a.startTime - b.startTime);\n\nconst nextCf = cfUpcoming[0] ?? null;\nconst nextLc = lcUpcoming[0] ?? null;\n\n// Load existing state (read-only here — written in Commit State node)\nconst sent1h = sd.sent1h || {};\nconst todaySent = sd.todaySent || {};\n\n// ISSUE-3: per-contest siren dedup\nconst sirenContests = [];\nfor (const cf of cfUpcoming) {\n  const diff = cf.startTimeSeconds - now;\n  const id = String(cf.id);\n  if (diff > 0 && diff <= 75 * 60 && !sent1h[id]) {\n    sirenContests.push({ platform: 'Codeforces', id, name: cf.name, start: cf.startTimeSeconds, dur: getDuration(cf.durationSeconds), dateStr: getIstDateStr(cf.startTimeSeconds) });\n  }\n}\nfor (const lc of lcUpcoming) {\n  const diff = lc.startTime - now;\n  const id = lc.titleSlug || `${lc.title}|${lc.startTime}`;\n  if (diff > 0 && diff <= 75 * 60 && !sent1h[id]) {\n    sirenContests.push({ platform: 'LeetCode', id, name: lc.title, start: lc.startTime, dur: getDuration(lc.duration), dateStr: getIstDateStr(lc.startTime) });\n  }\n}\n\n// ISSUE-4a: today contests not already sirened AND not already in todaySent\nconst sirenIds = new Set(sirenContests.map(c => c.id));\nconst todayContests = [];\nfor (const cf of cfToday) {\n  const id = String(cf.id);\n  if (!todaySent[id] && !sirenIds.has(id)) {\n    todayContests.push({ platform: 'Codeforces', id, name: cf.name, start: cf.startTimeSeconds, dur: getDuration(cf.durationSeconds) });\n  }\n}\nfor (const lc of lcToday) {\n  const id = lc.titleSlug || `${lc.title}|${lc.startTime}`;\n  if (!todaySent[id] && !sirenIds.has(id)) {\n    todayContests.push({ platform: 'LeetCode', id, name: lc.title, start: lc.startTime, dur: getDuration(lc.duration) });\n  }\n}\n\nlet message = '';\nlet pendingState = {};\n\nif (sirenContests.length > 0) {\n  // ISSUE-4: show actual time remaining per contest\n  const lines = sirenContests.map(c =>\n    `*${c.platform}:* ${c.name} — starts ${getTimeRemaining(c.start)} (Duration: ${c.dur})`\n  );\n  message = `🔥 *CONTEST STARTING SOON!* 🔥\\n\\n${lines.join('\\n')}`;\n  // ISSUE-1: collect pendingState, do NOT write staticData here\n  const new1h = {};\n  // ISSUE-4a: also mark siren contests as todaySent if on today's date\n  const newToday = {};\n  for (const c of sirenContests) {\n    new1h[c.id] = c.start;\n    if (c.dateStr === todayStr) newToday[c.id] = c.start;\n  }\n  pendingState = { sent1h: new1h, todaySent: newToday };\n}\nelse if (todayContests.length > 0) {\n  const lines = todayContests.map(c =>\n    `📹 *Platform:* ${c.platform}\\n🏆 *Contest:* ${c.name}\\n⏱️ *Starts:* ${getTimeRemaining(c.start)} (${getIstTimeStr(c.start)})\\n⏳ *Duration:* ${c.dur}`\n  );\n  message = `🌅 *Contests Happening Today!* Good luck:\\n\\n${lines.join('\\n\\n')}`;\n  const newToday = {};\n  for (const c of todayContests) newToday[c.id] = c.start;\n  pendingState = { sent1h: {}, todaySent: newToday };\n}\nelse if ((currentDay === 1 || currentDay === 4) && currentHour >= 18 && sd.lastWeeklyDay !== todayStr) {\n  // ISSUE-2: weekly only if BOTH sources ok AND at least one contest\n  if (!cfOk || !lcOk) {\n    // Source(s) failed — do not lock the day, retry next run\n    return [];\n  }\n  if (!nextCf && !nextLc) {\n    // Both ok but no contests — still don't send empty message\n    return [];\n  }\n  let body = '';\n  if (nextCf) body += `📹 *Platform:* Codeforces\\n🏆 *Contest:* ${nextCf.name}\\n⏱️ *Starts:* ${getTimeRemaining(nextCf.startTimeSeconds)}\\n⏳ *Duration:* ${getDuration(nextCf.durationSeconds)}\\n\\n`;\n  if (nextLc) body += `📹 *Platform:* LeetCode\\n🏆 *Contest:* ${nextLc.title}\\n⏱️ *Starts:* ${getTimeRemaining(nextLc.startTime)}\\n⏳ *Duration:* ${getDuration(nextLc.duration)}\\n\\n`;\n  message = `*📅 Weekly Contest Overview*\\n\\n${body.trimEnd()}`;\n  pendingState = { sent1h: {}, todaySent: {}, lastWeeklyDay: todayStr };\n}\nelse {\n  return [];\n}\n\n// In manual mode, return message but empty pendingState so Commit State skips writes\nif ($execution.mode === 'manual') {\n  pendingState = {};\n}\n\nreturn [{ json: { message, pendingState } }];\n"
       },
       "id": "3",
       "name": "Format Message",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
-      "position": [
-        700,
-        300
-      ]
+      "position": [700, 300]
     },
     {
       "parameters": {
@@ -104,17 +94,28 @@
         },
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={\n  \"number\": \"<YOUR_GROUP_ID>@g.us\",\n  \"options\": {\n    \"delay\": 1200,\n    \"presence\": \"composing\"\n  },\n  \"text\": $json.message\n}",
-        "options": {}
+        "jsonBody": "={{ JSON.stringify({ number: \"<YOUR_GROUP_JID>\", text: $json.message, delay: 1200 }) }}",
+        "options": {
+          "retryOnFail": true,
+          "maxTries": 3,
+          "waitBetweenTries": 5000
+        }
       },
       "id": "4",
       "name": "Send WhatsApp",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.1,
-      "position": [
-        900,
-        300
-      ]
+      "position": [900, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "// ISSUE-1: Commit State — only runs after successful Send WhatsApp\n// Writes pendingState from Format Message into staticData.\n// Skipped in manual execution mode (pendingState is empty {})\nif ($execution.mode === 'manual') return $input.all();\n\nconst p = $('Format Message').first().json.pendingState;\nif (!p || (Object.keys(p.sent1h || {}).length === 0 && Object.keys(p.todaySent || {}).length === 0 && !p.lastWeeklyDay)) {\n  return $input.all(); // nothing to commit\n}\n\nconst sd = $getWorkflowStaticData('global');\n\n// Prune sent1h: remove entries older than 24 hours\nfunction prune(obj) {\n  const cutoff = Math.floor(Date.now() / 1000) - 86400;\n  return Object.fromEntries(Object.entries(obj).filter(([, v]) => v > cutoff));\n}\n\nsd.sent1h = prune({ ...(sd.sent1h || {}), ...(p.sent1h || {}) });\nsd.todaySent = { ...(sd.todaySent || {}), ...(p.todaySent || {}) };\nif (p.lastWeeklyDay) sd.lastWeeklyDay = p.lastWeeklyDay;\n\n// Clean up old key names from previous version\ndelete sd.lastOneHourAlert;\ndelete sd.lastContestDay;\n\nreturn $input.all();\n"
+      },
+      "id": "5",
+      "name": "Commit State",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1100, 300]
     },
     {
       "parameters": {
@@ -126,68 +127,28 @@
       "name": "Wake Listener Webhook",
       "type": "n8n-nodes-base.webhook",
       "typeVersion": 1.1,
-      "position": [
-        100,
-        500
-      ],
+      "position": [100, 500],
       "webhookId": "5c661b8b-dc4d-4e3b-a397-759843b5f80f"
     }
   ],
   "connections": {
     "Schedule Trigger": {
-      "main": [
-        [
-          {
-            "node": "Fetch Codeforces",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Fetch Codeforces": {
-      "main": [
-        [
-          {
-            "node": "Fetch LeetCode",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Fetch LeetCode": {
-      "main": [
-        [
-          {
-            "node": "Format Message",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Format Message": {
-      "main": [
-        [
-          {
-            "node": "Send WhatsApp",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
+      "main": [[{ "node": "Fetch Codeforces", "type": "main", "index": 0 }]]
     },
     "Wake Listener Webhook": {
-      "main": [
-        [
-          {
-            "node": "Fetch Codeforces",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
+      "main": [[{ "node": "Fetch Codeforces", "type": "main", "index": 0 }]]
+    },
+    "Fetch Codeforces": {
+      "main": [[{ "node": "Fetch LeetCode", "type": "main", "index": 0 }]]
+    },
+    "Fetch LeetCode": {
+      "main": [[{ "node": "Format Message", "type": "main", "index": 0 }]]
+    },
+    "Format Message": {
+      "main": [[{ "node": "Send WhatsApp", "type": "main", "index": 0 }]]
+    },
+    "Send WhatsApp": {
+      "main": [[{ "node": "Commit State", "type": "main", "index": 0 }]]
     }
   }
 }
