@@ -2,70 +2,79 @@
 
 **Author:** Pranav Peringeth | **Club:** CP HUB
 
-The WhatsApp Contest Automator is an intelligent, state-aware WhatsApp automation system designed to ensure our club members never miss an upcoming competitive programming contest. It automatically scrapes Codeforces and LeetCode, computes local time conversions, and sends beautifully formatted alerts directly to our WhatsApp group.
+The WhatsApp Contest Automator is an intelligent, state-aware WhatsApp automation system designed to ensure CP HUB members never miss an upcoming competitive programming contest. It automatically fetches contests from Codeforces and LeetCode, computes IST-aware time conversions, and sends beautifully formatted alerts directly to the WhatsApp group.
 
 ---
 
-## 🏗️ Architecture & Tech Stack
+## 🗏️ Architecture & Tech Stack
 
-Instead of a basic Python script, CP HUB is built as a highly scalable, production-grade DevOps stack:
+The automator is built as a containerised, production-grade DevOps stack:
 
-*   **Automation Engine:** [n8n](https://n8n.io/) (Node-based workflow engine)
-*   **WhatsApp Gateway:** [Evolution API](https://evolution-api.com/) (WhatsApp Web Baileys implementation)
-*   **Containerization:** **Docker** & `docker-compose`
-*   **Security:** Full `.env` variable integration to protect API keys.
+* **Automation Engine:** [n8n](https://n8n.io/) (Node-based workflow engine, Postgres-backed)
+* **WhatsApp Gateway:** [Evolution API](https://evolution-api.com/) (Baileys WebSocket client — not a headless browser)
+* **Containerisation:** **Docker** & `docker-compose`
+* **Storage:** **PostgreSQL 15** (n8n state + Evolution API data) + **Redis 7** (Evolution session cache)
+* **Security:** Full `.env` variable injection — no secrets in code.
 
 ---
 
 ## 🧠 The "Smart" Notification Logic
 
-CP HUB is not a "dumb" cron job. It uses custom JavaScript logic within n8n to provide state-aware memory, ensuring the WhatsApp group is never spammed.
+The bot is not a simple cron job. It uses **n8n workflow static data** (persisted in Postgres) to track sent alerts per-contest-ID, ensuring the WhatsApp group is never spammed.
 
-*   **The Weekly Overview (Mondays & Thursdays, 6:00 PM):**
-    Checks if today is Mon/Thu and past 6 PM. Compares today's date against its internal SQLite memory. If the message hasn't been sent today, it sends a summary of all upcoming contests and locks the memory for the day.
-*   **The Morning "Contest Today" Alert (8:00 AM):**
-    Evaluates if an upcoming contest's date perfectly matches today's calendar date (in IST). If the time is past 8:00 AM, it sends an alert and locks the memory.
-*   **The 1-Hour Emergency Siren 🚨:**
-    Uses absolute Unix Epoch time to calculate `Contest Start - Current Time`. If the difference is exactly <= 75 minutes, it fires the final alarm and locks the memory to prevent duplicate pings.
+State is committed to Postgres **only after a successful message delivery**. If Evolution API is down, the alert is retried on the next run automatically.
+
+### The Weekly Contest Overview (Mondays & Thursdays, 6:00 PM IST)
+Checks if today is Mon/Thu and the time is at or past 18:00 IST. Compares today's date against `lastWeeklyDay` in static data. If not yet sent today, sends a summary showing the **next upcoming contest per platform** (not all contests). The day is only locked after **both** Codeforces and LeetCode return valid data — if either API fails, the overview is skipped and retried next run.
+
+### The Morning "Contest Today" Alert (first run after 08:00 IST)
+Fires for each contest whose IST date matches today, that has not been announced yet. Tracks per contest ID in `todaySent`. Only `BEFORE` and `CODING` phase Codeforces contests are shown (finished contests are excluded). Shows relative time **and** absolute IST time for each contest.
+
+### The 1-Hour Emergency Siren 🚨
+Fires when a contest is within 75 minutes of starting, per contest ID not already in `sent1h`. Shows the actual time remaining (e.g. "in 42 minutes") — not just "1 hour". Entries in `sent1h` are pruned automatically after 24 hours.
 
 ---
 
 ## 🚀 Setup & Deployment Guide
 
-To deploy this stack on a server or local machine:
-
 ### 1. Configure Secrets
-Create a `.env` file in the root directory to securely inject your credentials:
-```bash
-# Evolution API Security
-EVOLUTION_API_KEY=your_secure_password_here
 
-# PostgreSQL Database (Evolution API Storage)
+Create a `.env` file in the project root:
+
+```
+# Evolution API Security
+EVOLUTION_API_KEY=your_secure_api_key_here
+
+# PostgreSQL — use URL-safe characters only (avoid @ / # ?)
 POSTGRES_USER=postgres
 POSTGRES_PASSWORD=your_db_password_here
-POSTGRES_DB=evolution_api
+
+# n8n encryption key — generate with: openssl rand -hex 32
+N8N_ENCRYPTION_KEY=your_32_byte_hex_key
 ```
 
 ### 2. Spin up the Stack
-Run the following command in the terminal to pull the images and start the background daemons:
-```bash
+
+```
 docker compose up -d
 ```
 
 ### 3. Connect WhatsApp
-1.  Navigate to the Evolution API endpoint: `http://localhost:8080/instance/create`
-2.  Pass your `apikey` in the Headers.
-3.  Scan the returned base64 QR code with your WhatsApp app to link the bot.
 
-### 4. Import the Brain
-1.  Open n8n at `http://localhost:5678`.
-2.  Click **Import from File** and upload the `workflow.json` provided in the repository.
-3.  Open the **Send WhatsApp** HTTP node and ensure your Target Group ID and API key are configured.
-4.  Toggle the workflow to **Active**.
+1. Navigate to `http://localhost:8080` (Evolution API).
+2. Create an instance and scan the QR code with WhatsApp.
+
+### 4. Import the Workflow
+
+1. Open n8n at `http://localhost:5678`.
+2. Click **Import from File** and upload `workflow.json`.
+3. In the **Send WhatsApp** node, replace `<YOUR_GROUP_JID>` with the full group JID from `get_groups.py` (already includes `@g.us`).
+4. Add the Evolution API key as an **n8n Header Auth credential** (do not hardcode it in the node).
+5. Toggle the workflow to **Active**.
 
 ---
 
-## 🔮 Future Improvements / Roadmap
-*   **Platform Expansion:** Add web scrapers for AtCoder, HackerRank, and CodeChef.
-*   **Cloud Hosting:** Migrate the Docker-compose stack from a local machine to an Oracle Cloud Always Free VM for 24/7 uptime.
-*   **Interactive Commands:** Upgrade the WhatsApp integration to listen for commands (e.g., `@bot next contest`) so users can query the schedule on demand.
+## 📮 Future Improvements / Roadmap
+* **Platform Expansion:** Add AtCoder, CodeChef, HackerRank.
+* **Cloud Hosting:** Migrate to Oracle Cloud Always Free VM for 24/7 uptime.
+* **Interactive Commands:** Let users query `@bot next contest` on demand.

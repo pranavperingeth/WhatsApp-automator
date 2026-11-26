@@ -28,12 +28,12 @@ Instead of a basic Python script, the automator is built as a highly scalable, p
 
 The system is not a "dumb" cron job. It uses custom JavaScript logic within n8n to provide state-aware memory, ensuring the WhatsApp group is never spammed.
 
-* '''The Weekly Overview (Mondays & Thursdays, 6:00 PM):'''
-  Checks if today is Mon/Thu and past 6 PM. Compares today's date against its internal SQLite memory. If the message hasn't been sent today, it sends a summary of all upcoming contests and locks the memory for the day.
-* '''The Morning "Contest Today" Alert (8:00 AM):'''
-  Evaluates if an upcoming contest's date perfectly matches today's calendar date (in IST). If the time is past 8:00 AM, it sends an alert and locks the memory.
+* '''The Weekly Contest Overview (Mondays & Thursdays, 6:00 PM IST):'''
+  Checks if today is Mon/Thu and the time is at or past 18:00 IST. State is backed by '''n8n workflow static data (Postgres)'''. Sends a summary of the '''next upcoming contest per platform''' (not all contests). Sent only when both Codeforces and LeetCode return valid data — if either API fails, the day is not locked and the overview retries on the next run.
+* '''The Morning "Contest Today" Alert (first run after 08:00 IST):'''
+  Fires for each contest on today's IST date that has not yet been announced (tracked per contest ID). Shows both relative time and absolute IST time. Only active Codeforces phases (BEFORE, CODING) are shown — finished contests are excluded.
 * '''The 1-Hour Emergency Siren 🚨:'''
-  Uses absolute Unix Epoch time to calculate <code>Contest Start - Current Time</code>. If the difference is exactly <= 75 minutes, it fires the final alarm and locks the memory to prevent duplicate pings.
+  Fires when a contest is within 75 minutes of starting, per contest ID not already alerted. Shows the actual time remaining (e.g. "in 42 minutes"). State is committed only after successful message delivery.
 
 ----
 
@@ -50,7 +50,7 @@ EVOLUTION_API_KEY=your_secure_password_here
 # PostgreSQL Database (Evolution API Storage)
 POSTGRES_USER=postgres
 POSTGRES_PASSWORD=your_db_password_here
-POSTGRES_DB=evolution_api
+POSTGRES_DB=evolution
 </pre>
 
 === 2. Spin up the Stack ===

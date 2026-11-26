@@ -1,7 +1,7 @@
 <div align="center">
   <img src="logo.png" alt="CP HUB Logo" width="250" style="border-radius: 10px; margin-bottom: 20px;"/>
   <h1>🏆 CP HUB Contest Automator 🤖</h1>
-  <p>The official automated WhatsApp notification system for <b>CP HUB</b>. An intelligent, state-aware bot that fetches upcoming programming contests from <b>Codeforces</b> and <b>LeetCode</b> to keep the community informed and ready to code!</p>
+  <p>The official automated WhatsApp notification system for <b>CP HUB</b>. An intelligent, state-aware bot that fetches upcoming programming contests from <b>Codeforces</b> and <b>LeetCode</b> and delivers timely alerts to the WhatsApp group.</p>
 
   ![Docker](https://img.shields.io/badge/docker-%230db7ed.svg?style=for-the-badge&logo=docker&logoColor=white)
   ![n8n](https://img.shields.io/badge/n8n-%23FF6C37.svg?style=for-the-badge&logo=n8n&logoColor=white)
@@ -17,140 +17,172 @@
 
 ```
 WhatsApp-automator/
-├── docker-compose.yml          # Defines the n8n, Evolution API, Postgres & Redis services
-├── .env.example                # Template for secrets — copy to .env and fill in your values
-├── workflow.json               # The n8n workflow — import this into your n8n instance
-├── wake_listener.py            # Wake listener daemon for macOS (uses PyObjC / launchd)
-├── wake_listener_windows.ps1   # Wake listener setup script for Windows (Task Scheduler)
+├── docker-compose.yml              # n8n + Evolution API + Postgres 15 + Redis 7
+├── .env.example                    # Template for secrets — copy to .env and fill in values
+├── .gitattributes                  # Forces LF line endings for *.sh and *.yml in git
+├── init-db.sh                      # Creates the n8n Postgres database on first startup
+├── workflow.json                   # Main n8n workflow (JavaScript) — import this
+├── workflow_python.json            # DEPRECATED Python variant — do not use
+├── wake_listener.py                # macOS wake daemon (PyObjC / launchd)
+├── wake_listener_windows.ps1       # Windows wake listener setup (Task Scheduler, run once)
+├── wake_trigger.ps1                # Called by Task Scheduler on each wake event
+├── start_docker_and_containers.ps1 # Waits for Docker Desktop, then starts containers
+├── get_groups.py                   # Helper: lists WhatsApp group JIDs from Evolution API
+├── upload.js                       # One-off: publishes docs to wiki.fosscell.org (Markdown)
+├── upload_fix.js                   # One-off: publishes docs to wiki.fosscell.org (Wikitext)
+├── NITC_Wiki_Documentation.md      # Wiki page source (kept in sync with upload_fix.js)
 └── README.md
 ```
 
 ---
 
-## 🏗️ Architecture & Framework
+## 🗏️ Architecture & Framework
 
-This project is built entirely on a containerized microservices architecture to ensure it runs completely autonomously in the background without needing a cloud provider.
+This project is a containerised microservices stack that runs entirely locally — no cloud provider required.
 
-### The Tech Stack
-* **[n8n](https://n8n.io/):** The core automation engine. It handles scheduling, orchestrating API calls, and executing the custom Javascript logic.
-* **[Evolution API](https://evolution-api.com/):** A powerful open-source WhatsApp API built on top of the Baileys library. It handles the actual WhatsApp Web session via a headless browser protocol so we can send messages programmatically.
-* **[Redis](https://redis.io/):** Used by Evolution API for session caching and high-performance message queuing.
-* **Docker & Docker Compose:** Containerizes all three services into a single unified network, allowing them to communicate securely over `localhost`.
+### Services (docker-compose)
 
-### How Everything Works Together
-1. **The Scheduler:** n8n's internal Cron engine wakes up at frequent intervals.
-2. **Data Ingestion:** n8n reaches out to the **Codeforces REST API** and the **LeetCode GraphQL API** simultaneously to pull live contest metadata. It securely bypasses LeetCode's CSRF bot-protection by injecting native `Referer` and `User-Agent` headers.
-3. **The Processor:** The raw JSON data from both platforms is funneled into a custom JavaScript node. This node evaluates timezone-aware date math, filters out past contests, and formats a human-readable message. 
-4. **Delivery:** The formatted payload is sent via a `POST` request over the Docker bridge network to the Evolution API, which instantly relays it to the target WhatsApp group.
+| Service | Image | Purpose |
+|---|---|---|
+| **n8n** | `docker.n8n.io/n8nio/n8n` | Automation engine — scheduling, API calls, JavaScript logic |
+| **Evolution API** | `evoapicloud/evolution-api:latest` (v2) | WhatsApp gateway via Baileys (WebSocket, not a headless browser) |
+| **Postgres 15** | `postgres:15-alpine` | Persistent storage for both n8n and Evolution API |
+| **Redis 7** | `redis:7-alpine` | Session cache for Evolution API |
+
+### Flow
+
+```
+Schedule Trigger (every 60 min)  ┐
+Wake Listener Webhook (POST)     ┘→ Fetch Codeforces → Fetch LeetCode → Format Message → Send WhatsApp → Commit State
+```
+
+Both fetch nodes use `continueRegularOutput` + 3 retries, so a single failed source does **not** kill the run.
 
 ---
 
 ## 🧠 How The Brain Works (State-Aware Logic)
 
-This isn't a simple script that blindly sends messages every time it runs. The Javascript "brain" utilizes **n8n's Static Data (Memory)** to persist state between executions, creating intelligent, anti-spam alerts based on specific conditions:
+The bot uses **n8n workflow static data** (backed by Postgres) to persist state between executions. State is written **only after a successful `Send WhatsApp`** call (the `Commit State` node), so a delivery failure is never silently swallowed — the alert retries on the next run.
 
-### 1. Weekly Contest Overview (Mondays & Thursdays)
-* **When:** Any time at or after 6:00 PM (IST) on a Monday or Thursday (even if you turn your laptop on late!).
-* **What:** Sends a calendar summary of the *next* upcoming contest for both Codeforces and LeetCode, even if they are days away.
-* **Anti-Spam:** It saves the date to memory. If you close your laptop and open it again later that night, it realizes it already sent the summary today and stays silent.
+State is tracked **per contest ID**, not per day, so a new contest appearing mid-day is announced independently.
 
-### 2. Morning "Contest Today" Alert
-* **When:** The first time you turn on your laptop on any day where a contest is scheduled to happen. 
-* **What:** Sends a "Good luck!" reminder detailing the platform, division, start time, and duration of today's contests.
-* **Anti-Spam:** Only triggers once per day. If both Codeforces and LeetCode have a contest on the exact same day, it gracefully bundles them into a single neat message. 
+### Alert types (priority order — at most ONE per run)
 
-### 3. The 1-Hour Emergency Siren 🚨
-* **When:** Exactly when a contest is less than 75 minutes away.
-* **What:** Sends a high-priority alert to the group: `🔥 CONTEST STARTING IN 1 HOUR! 🔥`
-* **Anti-Spam:** It remembers the exact name of the contest it warned you about. If the schedule triggers again 15 minutes later, it realizes it already sent the 1-hour warning for that specific contest and skips it.
+#### 1. 🚨 1-Hour Siren
+- **When:** A contest starts within 75 minutes AND that contest's ID has not already been sirened.
+- **What:** Per-contest line with the platform, name, **exact time remaining** (e.g. "in 42 minutes"), and duration.
+- **Dedup:** `sent1h` object keyed by contest ID; entries pruned after 24 h.
+- **Also sets:** Marks sirened contests as `todaySent` (prevents a duplicate "Today" alert for the same contest).
 
-*(Note: The entire script explicitly forces the `Asia/Kolkata` (IST) timezone, safely overriding the default Docker UTC environment clock so that 6:00 PM evaluates correctly for users in India!)*
+#### 2. 🌅 Contests Today Alert
+- **When:** First run after 08:00 IST on a day with a contest, for each contest not yet announced.
+- **What:** Platform, name, relative time **and** absolute IST time (e.g. "in 7 hours (8:05 PM IST)"), duration.
+- **Dedup:** `todaySent` object keyed by contest ID.
+- **Phase filter:** Only `BEFORE` and `CODING` Codeforces phases (skips `FINISHED`, `SYSTEM_TEST`, etc.).
+
+#### 3. 📅 Weekly Contest Overview
+- **When:** Mon & Thu at/after 18:00 IST; `lastWeeklyDay` ≠ today.
+- **What:** Next upcoming contest per platform (name, relative start, duration).
+- **Guard:** Sent **only if both sources returned valid data** (`cfOk && lcOk`). If either source failed, the day is **not locked** and the overview retries on the next run.
+- **Empty-body guard:** If both sources are OK but no contests exist, nothing is sent.
 
 ---
 
-## 🚀 Setup Instructions
+## 🚀 Setup & Deployment Guide
 
-### 1. Configure Secrets (.env)
+### 0. Prerequisites
+- Docker Desktop (Windows with WSL2, or macOS/Linux)
+- Git
 
-For security, API keys and database passwords should never be hardcoded or pushed to GitHub.
+### 1. Configure Secrets
 
-1. Rename the `.env.example` file to `.env`:
-   ```bash
-   cp .env.example .env
-   ```
-2. Open `.env` and replace the placeholder values with your own secure passwords and API keys. 
-*(Note: Your `.env` file is safely ignored by Git and will not be uploaded to GitHub).*
+```bash
+cp .env.example .env
+```
 
-### 2. Start the Services
+Edit `.env`:
 
-Run the following command in this directory to start n8n, Evolution API, and Redis in the background:
+```env
+# Evolution API — ROTATE if this repo was ever shared publicly!
+EVOLUTION_API_KEY=your_super_secret_api_key_here
+
+# PostgreSQL — use URL-safe characters only (avoid @ / # ?)
+POSTGRES_USER=postgres
+POSTGRES_PASSWORD=your_secure_db_password_here
+
+# n8n encryption key — protects saved credentials in Postgres
+# Generate: openssl rand -hex 32
+# ⚠️  If the n8n_data volume is lost, saved credentials become unreadable without this key
+N8N_ENCRYPTION_KEY=generate_with_openssl_rand_hex_32
+
+# MediaWiki upload scripts (upload.js / upload_fix.js)
+WIKI_USER=YourWikiUser@botname
+WIKI_PASS=your_wiki_bot_password_here
+```
+
+> **⚠️ Security:** Both n8n (`127.0.0.1:5678`) and Evolution API (`127.0.0.1:8080`) are bound to localhost only — they are not accessible from the local network or campus Wi-Fi.
+
+### 2. Start the Stack
 
 ```bash
 docker compose up -d
 ```
 
-### 3. Connect Your WhatsApp (Evolution API)
-
-The Evolution API needs to be linked to your WhatsApp number. Use the `EVOLUTION_API_KEY` you set in your `.env` file to authenticate this request.
-
-1. **Create Instance:**
-   ```bash
-   curl --location --request POST 'http://localhost:8080/instance/create' \
-   --header 'apikey: YOUR_EVOLUTION_API_KEY_HERE' \
-   --header 'Content-Type: application/json' \
-   --data-raw '{
-       "instanceName": "myinstance",
-       "qrcode": true,
-       "integration": "WHATSAPP-BAILEYS"
-   }'
-   ```
-
-2. **Scan the QR Code:**
-   The API will return a base64 string of a QR code in the response. Convert the base64 string to an image online and scan it with your WhatsApp application (*Linked Devices -> Link a Device*).
-
-### 4. Setup n8n
-
-1. Go to `http://localhost:5678` in your browser.
-2. Create an owner account for your local n8n instance.
-3. Import the `workflow.json` file into the n8n canvas.
-4. **Configure the Workflow**:
-   - Open the **Send WhatsApp** node in n8n.
-   - Replace the `apikey` header value with your actual `.env` API Key.
-   - Replace `<YOUR_GROUP_ID>@g.us` in the JSON body with your actual WhatsApp Group ID.
-5. Click **Publish** in the top right corner to activate the workflow!
-
----
-
-## 🔍 Fetching WhatsApp Group IDs
-
-If you create a new WhatsApp group and need to find its internal ID, use this Evolution API endpoint after connecting your WhatsApp:
+The first run creates the Postgres volumes and runs `init-db.sh` to create the `n8n` database. If the `postgres_data` volume already exists (e.g. after `docker compose down` without `-v`), the init script won't re-run. Create the DB manually if needed:
 
 ```bash
-curl --location --request GET 'http://localhost:8080/group/fetchAllGroups/myinstance?getParticipants=false' \
---header 'apikey: YOUR_EVOLUTION_API_KEY_HERE'
+docker compose exec postgres psql -U $POSTGRES_USER -c "CREATE DATABASE n8n;"
 ```
-Look for the `id` of your target group in the JSON response.
+
+Verify everything is healthy:
+
+```bash
+docker compose ps
+```
+
+### 3. Connect WhatsApp
+
+1. Navigate to `http://localhost:8080` (Evolution API Swagger UI).
+2. Create an instance via `POST /instance/create` — pass your `EVOLUTION_API_KEY` as the `apikey` header.
+3. Fetch the QR code from `GET /instance/connect/{instance}` and scan it with WhatsApp on your phone.
+
+### 4. Find Your Group JID
+
+```bash
+EVOLUTION_API_KEY=your_key python get_groups.py "CP HUB"
+```
+
+The printed `JID` already includes `@g.us` — copy the full value.
+
+### 5. Import and Configure the Workflow
+
+1. Open n8n at `http://localhost:5678`.
+2. **Workflows → Import from File** → select `workflow.json`.
+3. In the **Send WhatsApp** node:
+   - Replace `<YOUR_GROUP_JID>` in the JSON body with the full JID you copied (e.g. `1234567890-1234567890@g.us`).
+   - Create an **n8n Header Auth credential** with header name `apikey` and value = your `EVOLUTION_API_KEY`. Assign it to the node (do not paste the key directly into the node JSON).
+4. Toggle the workflow to **Active**.
+
+> **⚠️ Re-import caveat:** Importing `workflow.json` resets workflow static data. Expect one possible duplicate alert immediately after re-import. This is normal.
 
 ---
 
-## 💻 Wake Listener Workaround (For Laptops)
+## ⏰ Wake Listener Setup (Laptop Users)
 
-If you are running this stack locally on a laptop rather than a 24/7 cloud server, your machine will likely go to sleep. **n8n's Schedule Trigger does not retroactively fire missed executions** when the machine wakes up.
-
-To ensure you don't miss contest alerts that happened while your laptop was asleep, we've implemented a "Wake Listener" that instantly pings a Webhook in n8n the moment your computer lid is opened.
+n8n's Schedule Trigger does not catch up on missed runs while the laptop is asleep. The wake listeners ping a webhook the moment the laptop wakes, so no contest window is missed.
 
 ### For macOS
 
-The macOS setup uses a native Python Cocoa daemon to listen for `NSWorkspaceDidWakeNotification`.
+The macOS setup uses a native Python Cocoa daemon (`NSWorkspaceDidWakeNotification`) that fires the webhook **after a 45-second delay** (to give Wi-Fi time to reconnect), with 3 automatic retries.
 
-> **⚠️ Important:** `launchd` strips all shell environment variables, so it won't find pyobjc if you point it directly at `/usr/bin/python3`. You must use a bash wrapper that calls the exact Python binary that has pyobjc installed.
+> **⚠️ Important:** `launchd` strips all shell environment variables, so point it at the exact Python binary that has pyobjc installed (use a bash wrapper).
 
 1. **Install Dependencies:**
    ```bash
    pip3 install pyobjc-framework-Cocoa
-   which python3   # Note this full path — you'll need it in the wrapper
+   which python3   # Note this full path
    ```
-2. **Copy the script to a safe location:**
+2. **Copy the script:**
    ```bash
    mkdir -p ~/.local/bin
    cp wake_listener.py ~/.local/bin/wake_listener.py
@@ -158,9 +190,9 @@ The macOS setup uses a native Python Cocoa daemon to listen for `NSWorkspaceDidW
 3. **Create a bash wrapper** at `~/.local/bin/run_wake_listener.sh`:
    ```bash
    #!/bin/bash
-   exec /Library/Frameworks/Python.framework/Versions/3.14/bin/python3 ~/.local/bin/wake_listener.py
+   exec /path/to/your/python3 ~/.local/bin/wake_listener.py
    ```
-   Replace the Python path with the output of `which python3`. Then make it executable:
+   Replace `/path/to/your/python3` with the output of `which python3`. Then:
    ```bash
    chmod +x ~/.local/bin/run_wake_listener.sh
    ```
@@ -188,37 +220,48 @@ The macOS setup uses a native Python Cocoa daemon to listen for `NSWorkspaceDidW
    </dict>
    </plist>
    ```
-5. **Load and verify the daemon:**
+5. **Load and verify:**
    ```bash
    launchctl load ~/Library/LaunchAgents/com.pranav.wakelistener.plist
-   launchctl list | grep wakelistener   # Should show a PID and exit code 0
-   cat /tmp/wakelistener.err            # Should be empty if working correctly
+   launchctl list | grep wakelistener   # Should show a PID
+   cat /tmp/wakelistener.err            # Should be empty
    ```
 
 ### For Windows
 
-On Windows, the wake listener uses the built-in **Task Scheduler** — no Python needed. A ready-to-run setup script is included in the repo: [`wake_listener_windows.ps1`](./wake_listener_windows.ps1).
+A ready-to-run setup script is included: [`wake_listener_windows.ps1`](./wake_listener_windows.ps1).
 
-**Setup (one command):**
-
-Open **PowerShell as Administrator**, navigate to the repo folder, and run:
+Open **PowerShell as Administrator** in the repo folder and run:
 
 ```powershell
 .\wake_listener_windows.ps1
 ```
 
-This registers a Task Scheduler task named **`n8n Wake Listener`** with the following hardened settings:
+This registers a Task Scheduler task **`n8n Wake Listener`** with:
 
 | Setting | Value | Why |
 |---|---|---|
 | Trigger | System wake event (Power-Troubleshooter, EventID 1) | Fires on lid open / resume from sleep |
-| **Delay** | **45 seconds** | Gives hostel/campus Wi-Fi time to reconnect before hitting APIs |
-| **RunOnlyIfNetworkAvailable** | **true** | Skips silently if Wi-Fi is still down — hourly schedule catches up |
-| MultipleInstancesPolicy | IgnoreNew | Prevents duplicate triggers from stacking |
-| Window | Hidden | No terminal flash on every wake event |
-| StartWhenAvailable | true | Catches up if the trigger was missed while the laptop was off |
+| Delay | 45 seconds | Gives Wi-Fi time to reconnect |
+| RunOnlyIfNetworkAvailable | true | Skips silently if Wi-Fi is still down |
+| Cooldown | 10 minutes (`wake_trigger.ps1`) | Collapses the burst of duplicate wake events |
+| MultipleInstancesPolicy | IgnoreNew | Prevents stacking |
+| Hidden | true | No terminal flash |
 
-To verify the task was created, open **Task Scheduler** and look for `n8n Wake Listener`.
+The cooldown lock is written **only after** a successful webhook call — if Docker isn't running, no lock is written and the next wake retries.
+
+---
+
+## 🌐 `.env` Variables Reference
+
+| Variable | Required | Description |
+|---|---|---|
+| `EVOLUTION_API_KEY` | ✅ | Evolution API authentication key |
+| `POSTGRES_USER` | ✅ | Postgres username (URL-safe chars only) |
+| `POSTGRES_PASSWORD` | ✅ | Postgres password (URL-safe chars only) |
+| `N8N_ENCRYPTION_KEY` | ✅ | Protects n8n saved credentials — generate with `openssl rand -hex 32` |
+| `WIKI_USER` | Only for upload scripts | MediaWiki bot username (`User@botname`) |
+| `WIKI_PASS` | Only for upload scripts | MediaWiki bot password |
 
 ---
 
@@ -226,35 +269,38 @@ To verify the task was created, open **Task Scheduler** and look for `n8n Wake L
 
 ### ❌ "The service refused the connection" on Fetch Codeforces / LeetCode
 
-This is almost always caused by **Cloudflare WARP** or another VPN intercepting Docker's outbound traffic.
-
-Docker containers run inside a WSL2 virtual machine. When WARP is active, it tries to route all network traffic (including Docker's) through Cloudflare's servers — but the containers can't complete WARP's authentication, so all external API calls time out after ~21 seconds.
+Almost always caused by **Cloudflare WARP** routing Docker WSL2 traffic through its tunnel.
 
 **Quick fix:** Disable WARP while n8n is running.
 
 **Permanent fix (Split Tunnels):**
-1. Open WARP → Settings → Advanced → **Split Tunnels**
-2. Set mode to **Exclude IPs and domains**
-3. Add these IP ranges:
-   ```
-   172.16.0.0/12
-   10.0.0.0/8
-   ```
-4. Save — WARP stays on for your regular traffic, but Docker containers bypass it entirely.
+1. WARP → Settings → Advanced → **Split Tunnels**
+2. Mode: **Exclude IPs and domains**
+3. Add: `172.16.0.0/12` and `10.0.0.0/8`
 
----
+### ❌ "localhost refused to connect" after restart
 
-### ❌ "localhost refused to connect" after restarting laptop
+Docker Desktop doesn't auto-start by default. Open Docker Desktop and wait for the whale icon to turn green. Containers with `restart: always` will come back automatically.
 
-Docker Desktop does not auto-start on Windows boot by default. After a full restart:
-
-1. Open **Docker Desktop** from the Start Menu
-2. Accept any license/update prompts that appear
-3. Wait for the whale icon in the system tray to turn **green** ("Engine running")
-4. Your n8n and Evolution API containers will restart automatically (they have `restart: always` set)
-
-If Docker Desktop gets stuck on "Starting...":
+If Docker Desktop is stuck on "Starting...":
 ```powershell
 wsl --shutdown
 ```
-Then reopen Docker Desktop.
+
+### ❌ n8n can't connect to Postgres
+
+If you ran `docker compose down -v` (which deletes volumes) or the `postgres_data` volume pre-existed from a previous installation, the `n8n` database may not exist. Create it manually:
+```bash
+docker compose exec postgres psql -U $POSTGRES_USER -c "CREATE DATABASE n8n;"
+```
+
+### ❌ Error Workflow
+
+Consider adding an **n8n Error Trigger** workflow that sends you a WhatsApp DM (via the same Evolution API) when the main workflow fails — otherwise failures are silent. See the [n8n error workflow docs](https://docs.n8n.io/flow-logic/error-handling/).
+
+---
+
+## 📮 Future Improvements / Roadmap
+* **Platform Expansion:** Add AtCoder, CodeChef, HackerRank.
+* **Cloud Hosting:** Migrate to Oracle Cloud Always Free VM for 24/7 uptime.
+* **Interactive Commands:** Let users query `@bot next contest` on demand.
