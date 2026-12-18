@@ -21,13 +21,23 @@ WhatsApp-automator/
 ├── .env.example                    # Template for secrets — copy to .env and fill in values
 ├── .gitattributes                  # Forces LF line endings for *.sh and *.yml in git
 ├── init-db.sh                      # Creates the n8n Postgres database on first startup
-├── workflow.json                   # Main n8n workflow (JavaScript) — import this
+├── package.json                    # Scripts: npm run build / npm test
+├── src/
+│   ├── format_message.js           # Source of truth for n8n Format Message node
+│   └── commit_state.js             # Source of truth for n8n Commit State node
+├── scripts/
+│   └── build-workflow.js           # Syncs src/*.js into workflow.json (--check verifies)
+├── tests/
+│   ├── harness.js                  # n8n Code-node simulator with mocked Date/APIs
+│   └── antispam.test.js            # 14-case anti-spam & scheduling simulation suite
+├── workflow.json                   # Built n8n workflow (JavaScript) — import this
 ├── get_groups.py                   # Helper: lists WhatsApp group JIDs from Evolution API
 ├── wake_listener.py                # macOS wake daemon (PyObjC / launchd, local only)
 ├── wake_listener_windows.ps1       # Windows wake listener setup (Task Scheduler, local only)
 ├── wake_trigger.ps1                # Called by Task Scheduler on each wake event (local only)
 ├── start_docker_and_containers.ps1 # Waits for Docker Desktop, then starts containers (local only)
 ├── GCP_DEPLOY.md                   # 24/7 Google Cloud Compute Engine deployment guide
+├── TESTING.md                      # 2-day test group runbook & group-switch guide
 └── README.md
 ```
 
@@ -49,7 +59,7 @@ This project is a containerised microservices stack that runs entirely locally �
 ### Flow
 
 ```
-Schedule Trigger (every 60 min)  ┐
+Schedule Trigger (every 15 min)  ┐
 Wake Listener Webhook (POST)     ┘→ Fetch Codeforces → Fetch LeetCode → Format Message → Send WhatsApp → Commit State
 ```
 
@@ -61,27 +71,32 @@ Both fetch nodes use `continueRegularOutput` + 3 retries, so a single failed sou
 
 The bot uses **n8n workflow static data** (backed by Postgres) to persist state between executions. State is written **only after a successful `Send WhatsApp`** call (the `Commit State` node), so a delivery failure is never silently swallowed — the alert retries on the next run.
 
-State is tracked **per contest ID**, not per day, so a new contest appearing mid-day is announced independently.
+State is tracked **per contest ID** and **namespaced by `WHATSAPP_GROUP_JID`**, so switching from a test group to the real group in `.env` starts the real group cleanly without editing any workflow code.
+
+### Anti-Spam Safeguards
+- **15-minute polling + 60s debounce:** Prevents back-to-back duplicate triggers while keeping siren timing tight (`50–65` min before start).
+- **Rolling 24h cap (`8` messages):** Hard cap per target group so contest bursts never flood the chat.
+- **Self-test webhook (`{"selftest": true}`):** Sends a live diagnostic message without touching anti-spam state or the daily cap.
 
 ### Alert types (priority order — at most ONE per run)
 
-#### 1. 🚨 1-Hour Siren
-- **When:** A contest starts within 75 minutes AND that contest's ID has not already been sirened.
-- **What:** Per-contest line with the platform, name, **exact time remaining** (e.g. "in 42 minutes"), and duration.
-- **Dedup:** `sent1h` object keyed by contest ID; entries pruned after 24 h.
-- **Also sets:** Marks sirened contests as `todaySent` (prevents a duplicate "Today" alert for the same contest).
+#### 1. 🚨 Pre-Contest Siren
+- **When:** A contest starts within `65` minutes (effectively `50–65` min on the 15-min schedule) AND that contest's ID has not already been sirened.
+- **What:** Per-contest block with the platform, name, **exact time remaining** (e.g. "in 55 minutes"), IST start time, and duration.
+- **Dedup:** `targets[jid].sent1h` keyed by contest ID (`cf:<id>` / `lc:<slug>`); entries pruned after 48 h.
+- **Also sets:** Marks sirened contests on today's IST date in `todaySent` (prevents a duplicate "Today" alert for 08:00 IST contests).
 
 #### 2. 🌅 Contests Today Alert
-- **When:** First run after 08:00 IST on a day with a contest, for each contest not yet announced.
+- **When:** First run at/after `08:00` IST on a day with a contest, for each contest not yet announced or sirened.
 - **What:** Platform, name, relative time **and** absolute IST time (e.g. "in 7 hours (8:05 PM IST)"), duration.
-- **Dedup:** `todaySent` object keyed by contest ID.
+- **Dedup:** `targets[jid].todaySent` keyed by contest ID; entries pruned after 72 h.
 - **Phase filter:** Only `BEFORE` and `CODING` Codeforces phases (skips `FINISHED`, `SYSTEM_TEST`, etc.).
 
 #### 3. 📅 Weekly Contest Overview
-- **When:** Mon & Thu at/after 18:00 IST; `lastWeeklyDay` ≠ today.
-- **What:** Next upcoming contest per platform (name, relative start, duration).
-- **Guard:** Sent **only if both sources returned valid data** (`cfOk && lcOk`). If either source failed, the day is **not locked** and the overview retries on the next run.
-- **Empty-body guard:** If both sources are OK but no contests exist, nothing is sent.
+- **When:** Mon & Thu at/after `18:00` IST; `lastWeeklyDay` ≠ today.
+- **What:** Upcoming contests in the next 7 days (up to 8 contests) with IST day/time, relative start, and duration.
+- **Degraded fallback:** Normally requires **both** sources valid (`cfOk && lcOk`). If one source stays down past `21:00` IST, sends a partial overview with a `⚠️` notice; if both are down, the day is **not locked** and retries.
+- **Empty-body guard:** If no contests exist in the 7-day window, nothing is sent.
 
 ---
 
@@ -112,9 +127,9 @@ POSTGRES_PASSWORD=your_secure_db_password_here
 # ⚠️  If the n8n_data volume is lost, saved credentials become unreadable without this key
 N8N_ENCRYPTION_KEY=generate_with_openssl_rand_hex_32
 
-# MediaWiki upload scripts (upload.js / upload_fix.js)
-WIKI_USER=YourWikiUser@botname
-WIKI_PASS=your_wiki_bot_password_here
+# Target WhatsApp group JID (get it after pairing via get_groups.py)
+# Use your TEST group first; switch to the real group later via .env + `docker compose up -d n8n`
+WHATSAPP_GROUP_JID=120363000000000000@g.us
 ```
 
 > **⚠️ Security:** Both n8n (`127.0.0.1:5678`) and Evolution API (`127.0.0.1:8080`) are bound to localhost only — they are not accessible from the local network or campus Wi-Fi.
@@ -151,14 +166,12 @@ EVOLUTION_API_KEY=your_key python get_groups.py "CP HUB"
 
 The printed `JID` already includes `@g.us` — copy the full value.
 
-### 5. Import and Configure the Workflow
+### 5. Set `WHATSAPP_GROUP_JID` and Import the Workflow
 
-1. Open n8n at `http://localhost:5678`.
-2. **Workflows → Import from File** → select `workflow.json`.
-3. In the **Send WhatsApp** node:
-   - Replace `<YOUR_GROUP_JID>` in the JSON body with the full JID you copied (e.g. `1234567890-1234567890@g.us`).
-   - Create an **n8n Header Auth credential** with header name `apikey` and value = your `EVOLUTION_API_KEY`. Assign it to the node (do not paste the key directly into the node JSON).
-4. Toggle the workflow to **Active**.
+1. Add `WHATSAPP_GROUP_JID=<the JID you copied>` to `.env`, then run `docker compose up -d n8n`.
+   *(Both `WHATSAPP_GROUP_JID` and `EVOLUTION_API_KEY` are read directly from `.env` via `$env` — you do not need to edit any node in n8n. See [`TESTING.md`](./TESTING.md) for the 2-day test group workflow.)*
+2. Open n8n at `http://localhost:5678`, go to **Workflows → Import from File**, and select `workflow.json`.
+3. Toggle the workflow to **Active** (or import & publish via CLI as shown in [`TESTING.md`](./TESTING.md)).
 
 > **⚠️ Re-import caveat:** Importing `workflow.json` resets workflow static data. Expect one possible duplicate alert immediately after re-import. This is normal.
 
@@ -257,8 +270,7 @@ The cooldown lock is written **only after** a successful webhook call — if Doc
 | `POSTGRES_USER` | ✅ | Postgres username (URL-safe chars only) |
 | `POSTGRES_PASSWORD` | ✅ | Postgres password (URL-safe chars only) |
 | `N8N_ENCRYPTION_KEY` | ✅ | Protects n8n saved credentials — generate with `openssl rand -hex 32` |
-| `WIKI_USER` | Only for upload scripts | MediaWiki bot username (`User@botname`) |
-| `WIKI_PASS` | Only for upload scripts | MediaWiki bot password |
+| `WHATSAPP_GROUP_JID` | Required to send | Target WhatsApp group JID (`...@g.us`) — read by `Format Message` via `$env` |
 
 ---
 

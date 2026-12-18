@@ -64,6 +64,8 @@ EVOLUTION_API_KEY=$(openssl rand -hex 24)
 POSTGRES_USER=postgres
 POSTGRES_PASSWORD=$(openssl rand -hex 20)
 N8N_ENCRYPTION_KEY=$(openssl rand -hex 32)
+# Fill this in right after pairing WhatsApp & running get_groups.py (start with a TEST group!)
+WHATSAPP_GROUP_JID=
 EOF
 chmod 600 .env
 
@@ -107,14 +109,27 @@ Scan the returned QR code in **WhatsApp → Linked Devices → Link a Device**, 
 EVOLUTION_API_KEY="$EVOLUTION_API_KEY" python3 get_groups.py "CP HUB"
 ```
 
-### Import & Activate the Workflow
-1. Open `http://localhost:5678` in your browser and create your n8n owner account.
-2. Import `workflow.json`.
-3. Open the **Send WhatsApp** node:
-   - Set the `apikey` header to your `EVOLUTION_API_KEY` from `.env`.
-   - Replace `<YOUR_GROUP_JID>` with the JID printed by `get_groups.py`.
-4. Click **Execute Workflow** once to verify Codeforces and LeetCode both return `200 OK` from your GCP VM region.
-5. Toggle the workflow **Active**! You can now close the SSH tunnel — everything runs 24/7 in the background.
+### Import, Configure `.env` & Activate the Workflow
+Both `EVOLUTION_API_KEY` and `WHATSAPP_GROUP_JID` are read from `.env` automatically — no node edits are needed in n8n.
+
+1. Set `WHATSAPP_GROUP_JID` in `.env` (use your **test group** JID first) and reload n8n:
+   ```bash
+   docker compose up -d n8n
+   ```
+2. Import and publish `workflow.json` via CLI (or via the UI at `http://localhost:5678`):
+   ```bash
+   docker compose cp workflow.json n8n:/tmp/workflow.json
+   docker compose exec -T n8n n8n import:workflow --input=/tmp/workflow.json
+   docker compose exec -T n8n n8n publish:workflow --id=cpHubContestBot1
+   docker compose restart n8n
+   ```
+3. Run a self-test and follow the full 2-day test & group-switch checklist in [`TESTING.md`](./TESTING.md):
+   ```bash
+   curl -s -X POST http://127.0.0.1:5678/webhook/contest-check \
+     -H 'Content-Type: application/json' \
+     -d '{"selftest":true}'
+   ```
+4. Once verified, close the SSH tunnel — everything runs 24/7 in the background. When your 2-day test passes, swap `WHATSAPP_GROUP_JID` in `.env` to the real group and run `docker compose up -d n8n` (see [`TESTING.md`](./TESTING.md)).
 
 ---
 

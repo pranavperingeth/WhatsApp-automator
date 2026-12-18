@@ -1,0 +1,8 @@
+{
+  "name": "whatsapp-automator",
+  "private": true,
+  "scripts": {
+    "build": "node scripts/build-workflow.js",
+    "test": "node scripts/build-workflow.js --check && node --test tests/*.test.js"
+  }
+}
