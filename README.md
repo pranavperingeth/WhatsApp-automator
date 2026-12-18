@@ -3,6 +3,7 @@
   <h1>🏆 CP HUB Contest Automator 🤖</h1>
   <p>The official automated WhatsApp notification system for <b>CP HUB</b>. An intelligent, state-aware bot that fetches upcoming programming contests from <b>Codeforces</b> and <b>LeetCode</b> and delivers timely alerts to the WhatsApp group.</p>
 
+  ![Google Cloud](https://img.shields.io/badge/Google%20Cloud-%234285F4.svg?style=for-the-badge&logo=google-cloud&logoColor=white)
   ![Docker](https://img.shields.io/badge/docker-%230db7ed.svg?style=for-the-badge&logo=docker&logoColor=white)
   ![n8n](https://img.shields.io/badge/n8n-%23FF6C37.svg?style=for-the-badge&logo=n8n&logoColor=white)
   ![WhatsApp](https://img.shields.io/badge/WhatsApp-25D366?style=for-the-badge&logo=whatsapp&logoColor=white)
@@ -43,9 +44,9 @@ WhatsApp-automator/
 
 ---
 
-## 🗏️ Architecture & Framework
+## 🏗️ Architecture & Framework
 
-This project is a containerised microservices stack that runs entirely locally — no cloud provider required.
+This project is a containerized microservices stack designed to run **24/7 on a Google Cloud Compute Engine VM** (see [`GCP_DEPLOY.md`](./GCP_DEPLOY.md)), and can also run locally via Docker Desktop.
 
 ### Services (docker-compose)
 
@@ -102,9 +103,12 @@ State is tracked **per contest ID** and **namespaced by `WHATSAPP_GROUP_JID`**, 
 
 ## 🚀 Setup & Deployment Guide
 
-### 0. Prerequisites
+> **☁️ Deploying to Google Cloud (Recommended):** Follow [`GCP_DEPLOY.md`](./GCP_DEPLOY.md) for the step-by-step Compute Engine VM setup, and [`TESTING.md`](./TESTING.md) for the 2-day test group runbook and zero-code group switch.
+
+### 0. Prerequisites (Local Setup)
 - Docker Desktop (Windows with WSL2, or macOS/Linux)
 - Git
+- Node.js 20+ *(optional — only needed to run `npm test` / `npm run build` when modifying `src/*.js`)*
 
 ### 1. Configure Secrets
 
@@ -154,9 +158,9 @@ docker compose ps
 
 ### 3. Connect WhatsApp
 
-1. Navigate to `http://localhost:8080` (Evolution API Swagger UI).
-2. Create an instance via `POST /instance/create` — pass your `EVOLUTION_API_KEY` as the `apikey` header.
-3. Fetch the QR code from `GET /instance/connect/{instance}` and scan it with WhatsApp on your phone.
+1. Open `http://localhost:8080/manager` (Evolution Manager UI) and log in with your `EVOLUTION_API_KEY`.
+2. Click **+ Instance**, create an instance named `myinstance` (Channel: `Baileys`), and scan the QR code with **WhatsApp → Linked Devices → Link a Device**.
+   *(Alternatively, use `POST /instance/create` via `curl` as shown in [`GCP_DEPLOY.md`](./GCP_DEPLOY.md).)*
 
 ### 4. Find Your Group JID
 
@@ -175,11 +179,22 @@ The printed `JID` already includes `@g.us` — copy the full value.
 
 > **⚠️ Re-import caveat:** Importing `workflow.json` resets workflow static data. Expect one possible duplicate alert immediately after re-import. This is normal.
 
+### 6. Development & Simulation Tests
+
+The two n8n Code nodes live in `src/format_message.js` and `src/commit_state.js` and are synced into `workflow.json` via `scripts/build-workflow.js`. After editing either file:
+
+```bash
+npm run build   # Syncs src/*.js into workflow.json
+npm test        # Verifies workflow.json is in sync + runs 14-case anti-spam simulation suite
+```
+
 ---
 
-## ⏰ Wake Listener Setup (Laptop Users)
+## ⏰ Wake Listener Setup (Laptop Users Only)
 
-n8n's Schedule Trigger does not catch up on missed runs while the laptop is asleep. The wake listeners ping a webhook the moment the laptop wakes, so no contest window is missed.
+> **Note:** Not needed if you deploy on a 24/7 Google Cloud VM ([`GCP_DEPLOY.md`](./GCP_DEPLOY.md)).
+
+n8n's Schedule Trigger does not catch up on missed runs while a laptop is asleep. The wake listeners ping a webhook the moment the laptop wakes, so no contest window is missed.
 
 ### For macOS
 
@@ -309,7 +324,8 @@ Consider adding an **n8n Error Trigger** workflow that sends you a WhatsApp DM (
 
 ---
 
-## 📮 Future Improvements / Roadmap
+## 📮 Roadmap
+* ✅ **24/7 Cloud Hosting:** Deployed on Google Cloud Compute Engine ([`GCP_DEPLOY.md`](./GCP_DEPLOY.md)).
+* ✅ **Anti-Spam & Simulation Suite:** Per-group state, 15-min polling, rolling 24h cap, degraded weekly fallback, and automated 14-case simulation tests ([`TESTING.md`](./TESTING.md)).
 * **Platform Expansion:** Add AtCoder, CodeChef, HackerRank.
-* **Cloud Hosting:** Migrate to Oracle Cloud Always Free VM for 24/7 uptime.
 * **Interactive Commands:** Let users query `@bot next contest` on demand.
