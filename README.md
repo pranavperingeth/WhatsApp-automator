@@ -22,15 +22,12 @@ WhatsApp-automator/
 ├── .gitattributes                  # Forces LF line endings for *.sh and *.yml in git
 ├── init-db.sh                      # Creates the n8n Postgres database on first startup
 ├── workflow.json                   # Main n8n workflow (JavaScript) — import this
-├── workflow_python.json            # DEPRECATED Python variant — do not use
-├── wake_listener.py                # macOS wake daemon (PyObjC / launchd)
-├── wake_listener_windows.ps1       # Windows wake listener setup (Task Scheduler, run once)
-├── wake_trigger.ps1                # Called by Task Scheduler on each wake event
-├── start_docker_and_containers.ps1 # Waits for Docker Desktop, then starts containers
 ├── get_groups.py                   # Helper: lists WhatsApp group JIDs from Evolution API
-├── upload.js                       # One-off: publishes docs to wiki.fosscell.org (Markdown)
-├── upload_fix.js                   # One-off: publishes docs to wiki.fosscell.org (Wikitext)
-├── NITC_Wiki_Documentation.md      # Wiki page source (kept in sync with upload_fix.js)
+├── wake_listener.py                # macOS wake daemon (PyObjC / launchd, local only)
+├── wake_listener_windows.ps1       # Windows wake listener setup (Task Scheduler, local only)
+├── wake_trigger.ps1                # Called by Task Scheduler on each wake event (local only)
+├── start_docker_and_containers.ps1 # Waits for Docker Desktop, then starts containers (local only)
+├── GCP_DEPLOY.md                   # 24/7 Google Cloud Compute Engine deployment guide
 └── README.md
 ```
 

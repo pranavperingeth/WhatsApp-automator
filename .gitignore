@@ -2,3 +2,14 @@
 !.env.example
 node_modules/
 .DS_Store
+
+# Local runtime & pairing artifacts
+qr.html
+qr_response.json
+qrcode.png
+output.log
+
+# Local wiki/MCP helper files (unrelated to automator)
+wiki-mcp/
+wiki_config.json
+test-payload.json

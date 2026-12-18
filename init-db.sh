@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/bin/sh
 # init-db.sh - creates the n8n database on first Postgres startup.
 # NOTE: this script only runs when the postgres_data volume is first created.
 # If the volume already exists, run manually:
